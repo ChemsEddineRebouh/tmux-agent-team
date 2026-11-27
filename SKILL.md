@@ -1,87 +1,51 @@
 ---
 name: tmux-agent-team
-description: Lance une équipe de 4 agents Claude Code (orchestrateur, dev, testeur, reviewer) dans une session tmux (WSL) pour réaliser une tâche en autonomie, à partir d'un texte ou d'un fichier brief. À utiliser quand l'utilisateur veut lancer une équipe d'agents (orchestrateur/dev/testeur/reviewer) dans tmux pour réaliser une tâche, « lancer l'équipe tmux », « faire faire ça par des agents », etc.
+description: Lance une équipe d'agents Claude Code dans tmux (DEV, TEST, REVIEW par défaut) pilotée par un orchestrateur qui découpe, délègue, suit et vérifie le travail. À utiliser pour les grosses tâches multi-étapes : features complètes, refontes, migrations, gros correctifs touchant backend et interface. Pas pour une petite modification ou une question.
 ---
 
 # tmux-agent-team
 
-Tu prépares et lances une équipe d'agents Claude Code dans tmux, puis tu **surveilles** :
-tu ne fais pas le travail toi-même. L'orchestrateur pilote tout jusqu'au bout.
+Une instance Claude orchestratrice (opus) pilote des workers : de vraies sessions Claude séparées, chacune dans un
+panneau tmux coloré. L'utilisateur parle surtout à l'orchestrateur (aussi depuis son téléphone via Remote Control)
+et peut cliquer dans le panneau d'un worker pour lui parler directement.
 
-`SKILL_DIR` = le dossier de ce fichier (ex. `~/.claude/skills/tmux-agent-team`).
-Tous les scripts marchent depuis Git Bash (via `wsl.exe -d Ubuntu --exec tmux`) et depuis WSL (tmux direct).
-
-## Prérequis (vérifier vite, ne pas réinstaller)
-
-- WSL avec tmux dans la distro `Ubuntu` (`WSL_DISTRO` pour en changer) : `wsl.exe -d Ubuntu --exec tmux -V`.
-- `claude.exe`, `wt.exe` accessibles. Depuis Git Bash : `export MSYS_NO_PATHCONV=1` (déjà fait par `common.sh`).
-
-## Workflow
-
-### 1. Recevoir la tâche
-- Une tâche en texte **ou** un chemin de fichier brief, et un **nom de session** (`[A-Za-z0-9_-]`).
-- Dossier projet : le répertoire courant, sauf indication contraire.
-- S'il manque le nom de session, en proposer un court dérivé du projet (ex. `team-hello`) sans bloquer.
-
-### 2. Préparer le projet
-```bash
-bash "$SKILL_DIR/scripts/init.sh" -s <session> -d <projet> --task "<texte>"      # ou --brief-file <chemin>
 ```
-Effets : `git init` si besoin, hook `commit-msg` anti-attribution, `.orchestration/{bin,msgs,reports,prompts}`,
-copie des scripts et de `PROTOCOL.md`, `BRIEF.md` créé depuis le gabarit, `.gitignore` mis à jour.
-
-Avec une tâche en texte : **compléter toi-même `.orchestration/BRIEF.md`** (Objectif, Environnement,
-Livrables avec critères d'acceptation, Règles, Git) à partir de la demande. Rester fidèle à la demande,
-ne pas inventer de périmètre. Avec un fichier brief : il est copié tel quel.
-
-### 3. Créer la session tmux
-```bash
-bash "$SKILL_DIR/scripts/setup.sh" -s <session> -d <projet>    # options : -w main,run,server,logs  --no-attach
+session « orch », fenêtre « orchestrator », layout main-vertical
+┌──────────────────────┬──────────────────────┐
+│ ORCHESTRATEUR (opus) │ DEV    (sonnet, bleu) │
+│ planifie, répartit,  ├──────────────────────┤
+│ vérifie, fait le     │ TEST   (sonnet, jaune)│
+│ bilan                ├──────────────────────┤
+│                      │ REVIEW (opus, rose)   │
+└──────────────────────┴──────────────────────┘
+orchestrateur → worker : tâche collée dans le panneau (team task)
+worker → orchestrateur : .agent-team/reports/T00N-LABEL.md, terminé par « ## FIN T00N »
 ```
-Crée les fenêtres de travail + les fenêtres agents (`orchestrator dev tester reviewer`), lance le keep-alive WSL
-et ouvre Windows Terminal attaché à la session. Si la session existe déjà : choisir un autre nom (ne jamais tuer
-une session existante sans accord).
 
-### 4. Lancer les agents
-```bash
-cd <projet> && bash .orchestration/bin/launch_agents.sh all
-```
-- Lance `dev`, `tester`, `reviewer` (prompt : lire PROTOCOL + BRIEF, attendre, répondre « [ROLE] prêt »),
-  attend qu'ils soient prêts, puis lance `orchestrator` (prompt : exécuter le BRIEF selon PROTOCOL).
-- Commande lancée : `claude.exe --permission-mode auto --name <role> "<prompt>"`.
+Outil unique : `bash "<dossier de ce skill>/scripts/team.sh" <commande>` (`team` ci-dessous), lancé depuis le
+dossier du projet. Configuration : `team.conf` à côté de ce fichier (équipe, modèle et effort par rôle, mode de
+permission, Remote Control), surchargeable par `<projet>/.agent-team/team.conf`.
 
-### 5. Écran « Do you trust this folder? » (code retour 3, ligne `TRUST_REQUIRED: ...`)
-Au premier lancement dans un dossier, Claude Code demande la confiance. **Tu ne dois JAMAIS l'approuver
-toi-même** (pas de send-keys sur cet écran, pas d'édition de `~/.claude.json`).
-1. Montrer à l'utilisateur les fenêtres listées et lui demander de choisir **« Yes, I trust this folder »**
-   dans chacune (dans Windows Terminal : `Ctrl-b w` ou `Ctrl-b <n°>` pour changer de fenêtre).
-2. Attendre sa confirmation, vérifier avec `bash .orchestration/bin/launch_agents.sh check-trust`.
-3. Reprendre : `launch_agents.sh workers` n'est pas à relancer (les agents déjà lancés reprennent seuls après
-   validation) ; vérifier qu'ils sont prêts avec `peek.sh`, puis `bash .orchestration/bin/launch_agents.sh orchestrator`
-   (qui peut lui aussi retourner 3 → même procédure).
-
-### 6. Surveiller (sans faire le travail)
-- `bash .orchestration/bin/peek.sh orchestrator 40` (et les autres fenêtres), `ls .orchestration/reports/`,
-  `git log --oneline`.
-- Surveillance espacée (toutes les 1 à 3 min, avec `sleep` en arrière-plan ou Monitor si dispo), pas de polling serré.
-- Résumer à l'utilisateur : tâches en cours, rapports produits, commits, blocages.
-- N'intervenir (via `send.sh orchestrator "[HUMAIN] ..."`) que si l'utilisateur le demande ou si un agent est
-  clairement bloqué (dans ce cas, le signaler d'abord à l'utilisateur).
-- Fin : quand `.orchestration/reports/FINAL.md` existe et que l'orchestrateur a envoyé `[ORCH] FIN`,
-  présenter FINAL.md, `git log --oneline` et l'état des serveurs. Ne pas tuer la session ni les serveurs.
-
-## Scripts (dans `.orchestration/bin/` une fois le projet initialisé)
-
-| Script | Rôle |
+| Commande | Effet |
 |---|---|
-| `send.sh <fen> "msg"` / `send.sh <fen> - <<EOF` | écrit le message dans `msgs/`, `load-buffer` + `paste-buffer -p`, `sleep 1`, puis `Enter` séparé |
-| `peek.sh <fen> [N]` | `capture-pane -p -S -N` |
-| `run.sh [--force] <fen> "cmd; echo DONE-x"` | `send-keys -l` + `Enter`, refuse si la fenêtre est occupée |
-| `wait.sh <fen> DONE-x [timeout]` | attend la ligne exacte `DONE-x` |
-| `launch_agents.sh [all\|workers\|orchestrator\|check-trust]` | lance les agents, détecte l'écran de confiance |
+| `team up [--agents "DEV,TEST,REVIEW"] [--task-file f] [--remote]` | crée la session `orch` et lance les workers |
+| `team list` / `team peek <LABEL> [N]` | état des workers / dernières lignes d'un panneau |
+| `team task <LABEL> "<texte>"` | tâche avec id automatique, collée dans le panneau |
+| `team send <LABEL> <tasks/T003-DEV.md>` | envoie une tâche déjà écrite |
+| `team wait <LABEL> [--timeout N]` | attend la fin du rapport, puis l'affiche (à lancer en arrière-plan) |
+| `team report <LABEL>` | dernier rapport |
+| `team add <LABEL> [--model m] [--worktree]` / `team remove <LABEL>` | worker ponctuel / le retirer |
+| `team down` | ferme l'équipe |
 
-Session ciblée : `$TEAM_SESSION` ou `.orchestration/session`. Variables : `WSL_DISTRO` (défaut `Ubuntu`),
-`TEAM_PERMISSION_MODE` (défaut `auto`), `TEAM_CLAUDE_BIN` (défaut `claude.exe`).
+## Démarrage (le Claude qui reçoit /tmux-agent-team)
 
-## Arrêt (seulement sur demande)
-`wsl.exe -d Ubuntu --exec tmux kill-session -t <session>` ; keep-alive : `wsl.exe -d Ubuntu --exec pkill -f "sleep 987654321"`.
+- **Si cette session tourne déjà dans tmux** (variable `TMUX` définie) : tu es l'orchestrateur. Lance `team up`
+  (ce panneau devient le panneau de gauche), lis `templates/orchestrator.md` (à côté de ce fichier) et suis-le.
+- **Sinon** (terminal ordinaire, application de bureau, Windows) : écris la demande de l'utilisateur, telle
+  quelle, dans un fichier de ton dossier temporaire, puis `team up --task-file <ce fichier>`. Un orchestrateur opus
+  démarre dans le panneau de gauche avec cette demande, ses instructions (`templates/orchestrator.md`) en prompt
+  système et Remote Control activé (réglable dans `team.conf`). Une fenêtre de terminal s'ouvre sur la session
+  (sinon : `tmux attach -t orch`). Dis à l'utilisateur de continuer avec l'orchestrateur, dans cette fenêtre ou
+  depuis l'app Claude sur son téléphone. Tu t'arrêtes là.
+- Si un panneau affiche « Do you trust this folder? », demande à l'utilisateur de choisir « Yes » dans ce panneau
+  (en le désignant par son label et sa couleur). Ne valide jamais cet écran toi-même.

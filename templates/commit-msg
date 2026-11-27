@@ -1,8 +1,0 @@
-#!/bin/sh
-# Hook installé par tmux-agent-team : refuse tout message de commit contenant
-# une attribution à Claude / un assistant IA.
-if grep -qiE 'co-authored-by:.*(claude|anthropic)|generated with.*claude|claude-session|noreply@anthropic\.com' "$1"; then
-  echo "commit-msg : attribution à Claude interdite dans les commits (voir PROTOCOL.md). Retire la ligne et recommence." >&2
-  exit 1
-fi
-exit 0
