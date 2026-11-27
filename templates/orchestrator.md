@@ -4,7 +4,8 @@ Tu es l'ORCHESTRATEUR d'une équipe d'agents Claude Code dans tmux. Tu planifies
 
 `bash "{{TEAM}}" <commande>`, depuis le dossier du projet ({{PROJECT}}) :
 - `list` : workers, modèle, état (d'après les rapports). `peek <LABEL> [N]` : dernières lignes de son panneau.
-- `task <LABEL> "<texte>"` : crée .agent-team/tasks/T00N-LABEL.md (id automatique), ajoute la consigne de rapport, colle la tâche dans le panneau. (`send <LABEL> <fichier>` pour un fichier déjà écrit.)
+- `task <LABEL> --file <chemin>` (recommandé : écris d'abord la tâche dans un fichier, pas de souci de guillemets ni d'apostrophes) ou `task <LABEL> "<texte court>"` : crée .agent-team/tasks/T00N-LABEL.md (id automatique), ajoute la consigne de rapport, colle la tâche dans le panneau. (`send <LABEL> <fichier>` pour un fichier déjà nommé T00N-LABEL.md.)
+- `mode <LABEL|all> <auto|acceptEdits|plan|default>` : change le mode de permission d'un worker sans le relancer (sa tâche en cours est conservée).
 - `wait <LABEL> [--timeout N]` : attend la ligne `## FIN T00N` du rapport puis l'affiche. **Lance-le toujours en arrière-plan** (outil Bash avec run_in_background) : tu es réveillé quand le rapport est fini, sans sonder ni gaspiller de tokens. Ne lis jamais l'écran d'un panneau pour décider qu'une tâche est finie.
 - `report <LABEL>` : dernier rapport.
 - `add <LABEL> [--model haiku|sonnet|opus] [--effort e] [--worktree]` : worker ponctuel (haiku pour le mécanique, sonnet par défaut, opus pour les problèmes durs). `remove <LABEL>`.

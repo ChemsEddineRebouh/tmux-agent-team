@@ -9,8 +9,10 @@ orchestrateur, pour les grosses tâches (features complètes, refontes).
   marche aussi sous Linux avec `claude` dans le PATH.
 - Copier ce dossier dans `~/.claude/skills/tmux-agent-team/` et rendre le script exécutable :
   `chmod +x ~/.claude/skills/tmux-agent-team/scripts/team.sh`.
-- Régler `team.conf` si besoin : équipe, modèle et effort par rôle, mode de permission (prudent par défaut :
-  `acceptEdits`), `ORCH_REMOTE_CONTROL=1` pour piloter l'orchestrateur depuis le téléphone.
+- Régler `team.conf` si besoin : équipe, modèle et effort par rôle, mode de permission (`auto` par défaut,
+  `acceptEdits` pour plus de prudence), `ORCH_REMOTE_CONTROL=1` pour piloter l'orchestrateur depuis le téléphone.
+- Réglages propres à un projet : `<projet>/.agent-team/team.conf`, mêmes variables, lu après le `team.conf`
+  du skill (ex. `PERMISSION_MODE_DEFAULT="acceptEdits"` ou `AGENTS="FRONT,BACK,TEST,REVIEW"`).
 
 Tout passe par un seul script lisible, `scripts/team.sh`, appelé par Claude : rien n'est installé ailleurs.
 
@@ -29,6 +31,7 @@ et te fait un résumé à la fin. Aucun commit sans ton accord.
 Par défaut : orchestrateur opus avec Remote Control (pilotable depuis le téléphone), DEV et TEST sonnet, REVIEW opus.
 Ses règles de travail sont dans `templates/orchestrator.md`.
 
-Commandes (`scripts/team.sh`) : `up`, `list`, `peek`, `task`, `send`, `wait`, `report`, `add`, `remove`, `down`
+Commandes (`scripts/team.sh`) : `up`, `list`, `peek`, `task` (texte ou `--file`), `send`, `wait`, `report`, `mode`,
+`add`, `remove`, `open`, `down`
 (voir `team.sh help`).
-Pour voir la session : `tmux attach -t orch` (sous Windows : `wsl.exe -d Ubuntu -- tmux attach -t orch`).
+Après le lancement, Claude te demande s'il doit ouvrir le terminal (`team open`). Sinon : `tmux attach -t orch` (sous Windows : `wsl.exe -d Ubuntu -- tmux attach -t orch`).

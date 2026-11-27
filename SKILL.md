@@ -30,7 +30,9 @@ permission, Remote Control), surchargeable par `<projet>/.agent-team/team.conf`.
 |---|---|
 | `team up [--agents "DEV,TEST,REVIEW"] [--task-file f] [--remote]` | crée la session `orch` et lance les workers |
 | `team list` / `team peek <LABEL> [N]` | état des workers / dernières lignes d'un panneau |
-| `team task <LABEL> "<texte>"` | tâche avec id automatique, collée dans le panneau |
+| `team task <LABEL> "<texte>"` / `team task <LABEL> --file f` | tâche avec id automatique, collée dans le panneau (`--file` si le texte contient guillemets ou apostrophes) |
+| `team mode <LABEL\|all> <auto\|acceptEdits\|plan\|default>` | change le mode de permission sans relancer l'agent |
+| `team open` | ouvre une fenêtre de terminal sur la session |
 | `team send <LABEL> <tasks/T003-DEV.md>` | envoie une tâche déjà écrite |
 | `team wait <LABEL> [--timeout N]` | attend la fin du rapport, puis l'affiche (à lancer en arrière-plan) |
 | `team report <LABEL>` | dernier rapport |
@@ -44,8 +46,14 @@ permission, Remote Control), surchargeable par `<projet>/.agent-team/team.conf`.
 - **Sinon** (terminal ordinaire, application de bureau, Windows) : écris la demande de l'utilisateur, telle
   quelle, dans un fichier de ton dossier temporaire, puis `team up --task-file <ce fichier>`. Un orchestrateur opus
   démarre dans le panneau de gauche avec cette demande, ses instructions (`templates/orchestrator.md`) en prompt
-  système et Remote Control activé (réglable dans `team.conf`). Une fenêtre de terminal s'ouvre sur la session
-  (sinon : `tmux attach -t orch`). Dis à l'utilisateur de continuer avec l'orchestrateur, dans cette fenêtre ou
-  depuis l'app Claude sur son téléphone. Tu t'arrêtes là.
+  système et Remote Control activé (réglable dans `team.conf`).
+  Ensuite, **demande à l'utilisateur : « Tu veux que j'ouvre le terminal ? »** (avec l'outil de question si tu en
+  as un). Oui → `team open` (Windows Terminal sur la session ; ailleurs, donne `tmux attach -t orch`). Non → donne-lui
+  la commande pour l'ouvrir plus tard. Dis-lui de continuer avec l'orchestrateur, dans ce terminal ou depuis l'app
+  Claude sur son téléphone. Tu t'arrêtes là.
+- Permissions : les agents démarrent en mode `auto` (réglable par rôle dans `team.conf`, ou pour un projet dans
+  `<projet>/.agent-team/team.conf`). Pour changer en cours de route : `team mode <LABEL|all> <mode>`.
+- Les agents sont lancés sans les marqueurs de sous-session hérités de ta session (`CLAUDE_CODE_CHILD_SESSION`) et
+  avec `CLAUDE_CODE_FORCE_SESSION_PERSISTENCE=1` : leurs transcripts sont enregistrés et `/resume` marche.
 - Si un panneau affiche « Do you trust this folder? », demande à l'utilisateur de choisir « Yes » dans ce panneau
   (en le désignant par son label et sa couleur). Ne valide jamais cet écran toi-même.

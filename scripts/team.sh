@@ -1,15 +1,17 @@
 #!/usr/bin/env bash
 # team.sh — équipe d'agents Claude Code dans tmux.
 #
-#   team.sh up [--agents "DEV,TEST,REVIEW"] [--dir <projet>] [--task-file <f>] [--remote] [--no-open]
+#   team.sh up [--agents "DEV,TEST,REVIEW"] [--dir <projet>] [--task-file <f>] [--remote] [--open]
 #   team.sh list
 #   team.sh peek <LABEL> [N]
-#   team.sh task <LABEL> "<texte>" | -          (id automatique, crée tasks/T00N-LABEL.md puis l'envoie)
+#   team.sh task <LABEL> "<texte>" | --file <f> | -   (id automatique, crée tasks/T00N-LABEL.md puis l'envoie)
+#   team.sh mode <LABEL|all> <auto|acceptEdits|plan|default>   (sans relancer l'agent)
 #   team.sh send <LABEL> <fichier-tâche>       (fichier nommé T003-DEV.md)
 #   team.sh wait <LABEL> [--timeout N]          (défaut 3600 s)
 #   team.sh report <LABEL>
 #   team.sh add <LABEL> [--model m] [--effort e] [--dir <dossier> | --worktree]
 #   team.sh remove <LABEL>
+#   team.sh open                                (fenêtre de terminal sur la session)
 #   team.sh down
 #
 # Option commune : --dir <projet> (défaut : dossier courant). Le dossier d'échange est
@@ -58,12 +60,28 @@ else
   NATIVE=0
   command -v wsl.exe >/dev/null 2>&1 || die "tmux introuvable (ni local, ni wsl.exe)"
 fi
+# Marqueurs posés par une session Claude parente. Hérités par les agents, ils leur font croire
+# qu'ils sont des sous-sessions : « Transcript saving is off », et /resume devient impossible.
+# Sous Windows, claude.exe lancé depuis WSL reçoit l'environnement Windows du wsl.exe qui a
+# démarré le serveur tmux : on les retire donc aussi de chaque appel à wsl.exe.
+CHILD_VARS=(-u CLAUDE_CODE_CHILD_SESSION -u CLAUDE_CODE_CHILD_NOTES_DIR)
+wsl() { env "${CHILD_VARS[@]}" wsl.exe "$@"; }
 tm() {
-  if [ "$NATIVE" = 1 ]; then tmux "$@"
-  else wsl.exe -d "$WSL_DISTRO" --exec tmux "$@" | tr -d '\r'; return "${PIPESTATUS[0]}"; fi
+  if [ "$NATIVE" = 1 ]; then env "${CHILD_VARS[@]}" tmux "$@"
+  else wsl -d "$WSL_DISTRO" --exec tmux "$@" | tr -d '\r'; return "${PIPESTATUS[0]}"; fi
 }
 pane_shell() { # exécute une commande dans le shell des panneaux
-  if [ "$NATIVE" = 1 ]; then bash -c "$1"; else wsl.exe -d "$WSL_DISTRO" --exec bash -c "$1" | tr -d '\r'; fi
+  if [ "$NATIVE" = 1 ]; then bash -c "$1"; else wsl -d "$WSL_DISTRO" --exec bash -c "$1" | tr -d '\r'; fi
+}
+# Préfixe des commandes claude lancées dans les panneaux.
+launch_prefix() {
+  local p="env -u CLAUDE_CODE_CHILD_SESSION -u CLAUDE_CODE_CHILD_NOTES_DIR"
+  if [ "${FORCE_SESSION_PERSISTENCE:-1}" = 1 ]; then
+    # Filet de sécurité : force l'enregistrement du transcript même si un marqueur subsiste.
+    # WSLENV transmet la variable à claude.exe (Windows) ; sans effet sous Linux.
+    p="$p CLAUDE_CODE_FORCE_SESSION_PERSISTENCE=1 WSLENV=\${WSLENV:+\$WSLENV:}CLAUDE_CODE_FORCE_SESSION_PERSISTENCE"
+  fi
+  printf '%s' "$p"
 }
 pane_path() { # chemin vu par ce script -> chemin vu par les panneaux
   if [ "$NATIVE" = 1 ]; then printf '%s\n' "$1"; return; fi
@@ -91,6 +109,7 @@ pane_of() { # label -> pane_id (retrouvé par @label, jamais par index)
 agent_dir() { [ -f "$ST/$1.dir" ] && cat "$ST/$1.dir" || printf '%s\n' "$PROJECT"; }
 agent_model()  { [ -f "$ST/$1.model" ]  && cat "$ST/$1.model"  || conf MODEL "$1"; }
 agent_effort() { [ -f "$ST/$1.effort" ] && cat "$ST/$1.effort" || conf EFFORT "$1"; }
+agent_perm()   { [ -f "$ST/$1.perm" ]   && cat "$ST/$1.perm"   || conf PERMISSION_MODE "$1"; }
 orch_pane() { cat "$ST/orch.pane"; }
 
 style_pane() { # pane label color
@@ -146,8 +165,9 @@ spawn_agent() { # label dir [model] [effort]
   [ -n "$model" ]  && printf '%s\n' "$model" > "$ST/$l.model"
   [ -n "$effort" ] && printf '%s\n' "$effort" > "$ST/$l.effort"
   model="$(agent_model "$l")"; effort="$(agent_effort "$l")"; perm="$(conf PERMISSION_MODE "$l")"
+  printf '%s\n' "$perm" > "$ST/$l.perm"
   [[ "$model$effort" =~ ^[A-Za-z0-9._-]*$ ]] || die "modèle ou effort invalide"
-  cmd="$(claude_bin) --name $l"
+  cmd="$(launch_prefix) $(claude_bin) --name $l"
   [ -n "$model" ]  && cmd="$cmd --model $model"
   [ -n "$effort" ] && cmd="$cmd --effort $effort"
   [ -n "$perm" ]   && cmd="$cmd --permission-mode $perm"
@@ -199,12 +219,13 @@ ensure_gitignore() {
 
 # ---------- sous-commandes ----------
 cmd_up() {
-  local agents="$AGENTS" task_file="" remote="$ORCH_REMOTE_CONTROL" open=1 s=orch embed=0 orch w
+  local agents="$AGENTS" task_file="" remote="$ORCH_REMOTE_CONTROL" open=0 s=orch embed=0 orch w
   while [ $# -gt 0 ]; do
     case "$1" in
       --agents) agents="$2"; shift 2 ;;
       --task-file) task_file="$2"; shift 2 ;;
       --remote) remote=1; shift ;;
+      --open) open=1; shift ;;
       --no-open) open=0; shift ;;
       *) die "up : option inconnue $1" ;;
     esac
@@ -222,6 +243,11 @@ cmd_up() {
     tm new-session -d -s orch -n orchestrator -x 220 -y 50 -c "$(pane_path "$PROJECT")"
     orch="$(tm display-message -p -t "orch:orchestrator" '#{pane_id}')"
   fi
+  # Pas de marqueur de sous-session dans l'environnement tmux des nouveaux panneaux.
+  for v in CLAUDE_CODE_CHILD_SESSION CLAUDE_CODE_CHILD_NOTES_DIR; do
+    tm set-environment -g -u "$v" 2>/dev/null || true
+    tm set-environment -t "$s" -u "$v" 2>/dev/null || true
+  done
   printf '%s\n' "$s" > "$ST/session"; printf '%s\n' "$orch" > "$ST/orch.pane"; printf '%s\n' "$embed" > "$ST/embed"
   w="$(tm display-message -p -t "$orch" '#{window_id}')"
   tm set-option -t "$s" mouse on >/dev/null
@@ -241,7 +267,7 @@ cmd_up() {
     printf '\nL'"'"'équipe est déjà lancée dans la session tmux « %s » (team up est fait : ne le relance pas).\n' "$s" >> "$sys"
     if [ -n "$task_file" ]; then cp "$task_file" "$first"
     else printf '%s\n' "Lis tes instructions, vérifie l'équipe (team list), puis demande-moi la tâche à réaliser." > "$first"; fi
-    cmd="$(claude_bin) --name orchestrator"
+    cmd="$(launch_prefix) $(claude_bin) --name orchestrator"
     [ -n "$ORCH_MODEL" ] && cmd="$cmd --model $ORCH_MODEL"
     [ -n "$ORCH_EFFORT" ] && cmd="$cmd --effort $ORCH_EFFORT"
     [ -n "$ORCH_PERMISSION_MODE" ] && cmd="$cmd --permission-mode $ORCH_PERMISSION_MODE"
@@ -252,32 +278,41 @@ cmd_up() {
   fi
   tm select-pane -t "$orch" >/dev/null
 
-  if [ "$embed" = 0 ] && [ "$open" = 1 ]; then
-    if [ "$NATIVE" = 0 ] && command -v wt.exe >/dev/null 2>&1; then
-      wt.exe -w new wsl.exe -d "$WSL_DISTRO" -- tmux attach -t orch </dev/null >/dev/null 2>&1 \
-        && info "Windows Terminal ouvert sur la session orch." || info "ouvrir à la main : wsl.exe -d $WSL_DISTRO -- tmux attach -t orch"
-    else
-      info "pour voir l'équipe : tmux attach -t orch"
-    fi
-  fi
+  [ "$embed" = 0 ] && [ "$open" = 1 ] && cmd_open
   wait_ready "${list[@]// /}"
+}
+
+# Ouvre une fenêtre de terminal attachée à la session (Windows Terminal sous Windows).
+cmd_open() {
+  need_up
+  local s; s="$(session)"
+  if [ "$(cat "$ST/embed" 2>/dev/null)" = 1 ]; then info "l'équipe est dans ta session tmux actuelle ($s)."; return 0; fi
+  if [ "$NATIVE" = 0 ] && command -v wt.exe >/dev/null 2>&1; then
+    if env "${CHILD_VARS[@]}" wt.exe -w new wsl.exe -d "$WSL_DISTRO" -- tmux attach -t "$s" </dev/null >/dev/null 2>&1; then
+      info "Windows Terminal ouvert sur la session $s."
+    else
+      info "ouvrir à la main : wsl.exe -d $WSL_DISTRO -- tmux attach -t $s"
+    fi
+  else
+    info "pour voir l'équipe, dans un terminal : tmux attach -t $s"
+  fi
 }
 
 cmd_list() {
   need_up
   local l t st
-  printf '%-6s %-8s %-9s %-24s %s\n' PANE LABEL TAILLE MODELE ETAT
+  printf '%-6s %-8s %-9s %-24s %-12s %s\n' PANE LABEL TAILLE MODELE PERMISSIONS ETAT
   tm list-panes -s -t "=$(session)" -F '#{pane_id} #{@label} #{pane_width}x#{pane_height} #{pane_current_command}' |
   while read -r id l size cmdname; do
     [ -n "$l" ] || continue
-    if [ "$l" = ORCH ]; then printf '%-6s %-8s %-9s %-24s %s\n' "$id" ORCH "$size" "-" "orchestrateur"; continue; fi
+    if [ "$l" = ORCH ]; then printf '%-6s %-8s %-9s %-24s %-12s %s\n' "$id" ORCH "$size" "-" "-" "orchestrateur"; continue; fi
     st="en attente"
     case "$cmdname" in bash|zsh|sh|fish) st="arrêté (shell)" ;; esac
     if [ -f "$ST/$l.last" ]; then
       t="$(cat "$ST/$l.last")"
       if report_done "$l" "$t"; then st="libre ($t terminé)"; else st="travaille sur $t"; fi
     fi
-    printf '%-6s %-8s %-9s %-24s %s\n' "$id" "$l" "$size" "$(agent_model "$l")/$(agent_effort "$l")" "$st"
+    printf '%-6s %-8s %-9s %-24s %-12s %s\n' "$id" "$l" "$size" "$(agent_model "$l")/$(agent_effort "$l")" "$(agent_perm "$l")" "$st"
   done
 }
 
@@ -314,17 +349,58 @@ cmd_send() {
   info "$id envoyée à $l (rapport attendu : .agent-team/reports/$id-$l.md)"
 }
 
-cmd_task() { # label texte|-  : id automatique, fichier de tâche, envoi
+cmd_task() { # label "texte" | - | --file chemin : id automatique, fichier de tâche, envoi
   need_up
-  [ $# -eq 2 ] || die "usage : team task <LABEL> \"<texte>\" (ou - pour lire l'entrée standard)"
-  local l="$1" n f
+  local usage="usage : team task <LABEL> \"<texte>\" | --file <chemin> | - (entrée standard)"
+  [ $# -ge 2 ] || die "$usage"
+  local l="$1" n f src=""
+  if [ "$2" = --file ]; then
+    [ $# -eq 3 ] || die "$usage"; src="$3"; [ -f "$src" ] || die "fichier introuvable : $src"
+  else
+    [ $# -eq 2 ] || die "$usage (texte avec guillemets ou apostrophes : utiliser --file)"
+  fi
   valid_label "$l"; [ -n "$(pane_of "$l")" ] || die "agent $l introuvable (team list)"
   mkdir -p "$TD/tasks"
   n="$(ls "$TD/tasks" 2>/dev/null | sed -n 's/^T\([0-9][0-9]*\)-.*/\1/p' | sed 's/^0*//' | sort -n | tail -n 1)"
   f="$TD/tasks/$(printf 'T%03d' $(( ${n:-0} + 1 )))-$l.md"
-  if [ "$2" = - ]; then cat > "$f"; else printf '%s\n' "$2" > "$f"; fi
+  if [ -n "$src" ]; then tr -d '\r' < "$src" > "$f"
+  elif [ "$2" = - ]; then cat > "$f"
+  else printf '%s\n' "$2" > "$f"; fi
   [ -s "$f" ] || { rm -f "$f"; die "tâche vide"; }
   cmd_send "$l" "$f"
+}
+
+# Mode de permission affiché par le TUI de Claude Code (bas de l'écran).
+screen_mode() { # pane -> auto|acceptEdits|plan|bypassPermissions|default
+  local txt; txt="$(tm capture-pane -p -J -t "$1" 2>/dev/null | grep -v '^[[:space:]]*$' | tail -n 4)"
+  if   grep -qi 'auto mode on' <<<"$txt"; then echo auto
+  elif grep -qi 'accept edits on' <<<"$txt"; then echo acceptEdits
+  elif grep -qi 'plan mode on' <<<"$txt"; then echo plan
+  elif grep -qi 'bypass permissions on' <<<"$txt"; then echo bypassPermissions
+  else echo default; fi
+}
+
+# Change le mode de permission d'agents en marche, sans les relancer : Shift+Tab fait défiler
+# les modes dans Claude Code ; on appuie jusqu'à voir le mode voulu à l'écran.
+cmd_mode() {
+  need_up
+  [ $# -eq 2 ] || die "usage : team mode <LABEL|all> <auto|acceptEdits|plan|default>"
+  local target="$1" want="$2" labels=() l p i cur ok
+  case "$want" in auto|acceptEdits|plan|default|bypassPermissions) ;; manual) want=default ;;
+    *) die "mode non accessible par Shift+Tab : $want (auto, acceptEdits, plan, default)" ;; esac
+  if [ "$target" = all ]; then read -r -a labels <<< "$(cat "$ST/order" 2>/dev/null)"
+  else valid_label "$target"; labels=("$target"); fi
+  for l in "${labels[@]}"; do
+    p="$(pane_of "$l")"; [ -n "$p" ] || { info "$l : introuvable."; continue; }
+    ok=0
+    for i in 1 2 3 4 5 6 7; do
+      cur="$(screen_mode "$p")"
+      [ "$cur" = "$want" ] && { ok=1; break; }
+      tm send-keys -t "$p" BTab; sleep 1
+    done
+    if [ "$ok" = 1 ]; then printf '%s\n' "$want" > "$ST/$l.perm"; info "$l : mode $want."
+    else info "$l : mode $want introuvable par Shift+Tab (resté sur $(screen_mode "$p")). Pour un mode hors cycle, mettre PERMISSION_MODE_$l dans .agent-team/team.conf puis remove/add."; fi
+  done
 }
 
 cmd_peek() {
@@ -388,7 +464,7 @@ cmd_remove() {
   local l="${1:-}" p
   [ -n "$l" ] && [ "$l" != ORCH ] || die "usage : team remove <LABEL> (pas ORCH)"
   p="$(pane_of "$l")"; [ -n "$p" ] || die "agent $l introuvable"
-  tm kill-pane -t "$p"; rm -f "$ST/$l.dir" "$ST/$l.last" "$ST/$l.model" "$ST/$l.effort"
+  tm kill-pane -t "$p"; rm -f "$ST/$l.dir" "$ST/$l.last" "$ST/$l.model" "$ST/$l.effort" "$ST/$l.perm"
   grep -vxF "$l" "$ST/order" > "$ST/order.tmp" || true; mv "$ST/order.tmp" "$ST/order"
   relayout; update_status
   info "$l retiré (son worktree éventuel est conservé)."
@@ -411,8 +487,8 @@ cmd_down() {
 
 case "$CMD" in
   up) cmd_up "$@" ;; list) cmd_list ;; send) cmd_send "$@" ;; wait) cmd_wait "$@" ;;
-  task) cmd_task "$@" ;; peek) cmd_peek "$@" ;;
+  task) cmd_task "$@" ;; peek) cmd_peek "$@" ;; mode) cmd_mode "$@" ;; open) cmd_open ;;
   report) cmd_report "$@" ;; add) cmd_add "$@" ;; remove) cmd_remove "$@" ;; down) cmd_down ;;
-  ""|-h|--help|help) sed -n '2,14p' "$0" ;;
+  ""|-h|--help|help) sed -n '2,16p' "$0" ;;
   *) die "commande inconnue : $CMD (team.sh help)" ;;
 esac
