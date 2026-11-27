@@ -35,7 +35,7 @@ Le skill vise **Windows 11 + WSL**. Il marche aussi sous Linux ou WSL natif avec
 ## Installation
 
 ```bash
-git clone https://github.com/<toi>/tmux-agent-team.git
+git clone https://github.com/ChemsEddineRebouh/tmux-agent-team.git
 cd tmux-agent-team
 bash install.sh          # copie dans ~/.claude/skills/tmux-agent-team
 ```
